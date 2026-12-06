@@ -2,6 +2,7 @@
 
 > Project report: [`docs/eagle3_project_report.md`](docs/eagle3_project_report.md)  
 > EAGLE-3 setup and run guide: [`docs/eagle3_setup.md`](docs/eagle3_setup.md)
+> Experiment archive and run manifest: [`experiment_records/README.md`](experiment_records/README.md)
 
 A framework for evaluating **EAGLE-3 speculative decoding and adaptive k policies** with vLLM.
 
