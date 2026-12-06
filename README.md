@@ -1,6 +1,7 @@
 # vllm-eagle3-bench
 
 > 项目实验报告：[`docs/eagle3_project_report.md`](docs/eagle3_project_report.md)
+> EAGLE-3 环境配置与运行：[`docs/eagle3_setup.md`](docs/eagle3_setup.md)
 
 在 vLLM 上评测 **EAGLE3 投机解码（speculative decoding）自适应 k 控制器**的实验框架。
 
