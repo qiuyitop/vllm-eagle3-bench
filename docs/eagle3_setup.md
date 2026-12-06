@@ -20,6 +20,20 @@
 
 原始 notebook 也出现过 `gpu-memory-utilization=0.95`、上下文 8192 或未设 `max-num-seqs` 的启动命令。这些属于不同的试运行片段，本项目主对照采用表中 4096、16、0.85 的配置。复现实验时请不要混用配置。
 
+## 配置与实验流程
+
+```mermaid
+flowchart LR
+    A[创建 Python 环境] --> B[下载 Target 模型]
+    B --> C[下载 EAGLE-3 Draft]
+    C --> D[启动 vLLM 服务]
+    D --> E[运行 vLLM benchmark]
+    D --> F[可选：安装 observe hook]
+    F --> G[C=1 采集逐步接受日志]
+    G --> H[转换为 steps.jsonl]
+    H --> I[离线回放策略并标注为估算]
+```
+
 ## 2. 创建运行环境
 
 原始 notebook 使用以下方式创建环境：
