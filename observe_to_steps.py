@@ -29,6 +29,8 @@ def accept_len_of(row: dict) -> tuple[int, int] | None:
 
 
 def split_by_output_lens(steps: list[dict], output_lens: list[int]) -> list[dict]:
+    if any(out_len < 0 for out_len in output_lens):
+        raise ValueError("output_lens must contain non-negative lengths")
     out: list[dict] = []
     i = 0
     for req_i, out_len in enumerate(output_lens):
@@ -43,8 +45,17 @@ def split_by_output_lens(steps: list[dict], output_lens: list[int]) -> list[dict
             out.append(row)
             i += 1
             step += 1
+        if got < out_len:
+            raise ValueError(
+                f"not enough observe steps to reconstruct request {req_id}: "
+                f"expected {out_len} output tokens, reconstructed {got}; "
+                f"consumed {i}/{len(steps)} steps"
+            )
     if i < len(steps):
-        print(f"warning: {len(steps) - i} observe steps unused after packing output_lens")
+        raise ValueError(
+            f"{len(steps) - i} observe steps remain after packing all "
+            "output_lens; the observe log and benchmark result may not match"
+        )
     return out
 
 
@@ -57,6 +68,11 @@ def main() -> None:
     parser.add_argument("--dataset", default="")
     parser.add_argument("--temperature", type=float, default=0.0)
     parser.add_argument("--concurrency", type=int, default=1)
+    parser.add_argument(
+        "--allow-output-lens-mismatch",
+        action="store_true",
+        help="warn instead of failing when observe steps do not align with benchmark output_lens",
+    )
     args = parser.parse_args()
 
     raw_steps: list[dict] = []
@@ -97,9 +113,20 @@ def main() -> None:
             args.temperature = float(data.get("temperature", args.temperature) or args.temperature)
             args.concurrency = int(data.get("max_concurrency", args.concurrency) or args.concurrency)
 
+    if args.bench_json and not args.bench_json.exists():
+        raise FileNotFoundError(f"benchmark JSON does not exist: {args.bench_json}")
+
     if output_lens:
-        rows = split_by_output_lens(raw_steps, output_lens)
-        print(f"packed into {len(output_lens)} requests using output_lens")
+        try:
+            rows = split_by_output_lens(raw_steps, output_lens)
+        except ValueError as exc:
+            if not args.allow_output_lens_mismatch:
+                raise
+            print(f"warning: {exc}", file=sys.stderr)
+            rows = raw_steps
+            print("output_lens packing skipped; treating each observe row independently")
+        else:
+            print(f"packed into {len(output_lens)} requests using output_lens")
     else:
         rows = raw_steps
         print("no output_lens; each observe line is a separate req_id (ok for replay of k, weaker for per-request plots)")

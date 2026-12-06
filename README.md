@@ -1,10 +1,13 @@
 # vllm-eagle3-bench
 
+> 项目实验报告：[`docs/eagle3_project_report.md`](docs/eagle3_project_report.md)
+
 在 vLLM 上评测 **EAGLE3 投机解码（speculative decoding）自适应 k 控制器**的实验框架。
 
-核心思路：**一次压测，无限回放**。只跑一次 `k=3` 的基准压测，把每个 decode step
-的接受情况录下来，然后离线“回放”各种 k 调度策略，估算各自的吞吐量与浪费，
-不必每次改 k 都重启 vLLM 重跑。
+核心思路：**一次采集，快速筛选假设**。固定 `k=3` 的运行记录可用于离线比较
+策略对接受轨迹和草稿浪费的影响，并按简化时间模型估算吞吐。由于改变 k 会改变
+后续接受情况、请求结束位置和服务 batching，这类回放属于固定轨迹上的反事实估算，
+不能替代在线运行策略的 benchmark，也不能据此声称真实吞吐提升。
 
 ---
 
@@ -149,8 +152,8 @@ python3 replay.py \
 | `run_c1_replay.sh <dataset>` | 主入口，串起 bench → steps → replay | `K`(默认 3) `T`(默认 0) `RESULT_DIR` | 需先在另一终端起服务 |
 | `replay_existing.sh` | 对已有 steps 重跑 replay | `RESULT_DIR` | 不启动 vLLM |
 | `install_observe_hook.py` | 给 vLLM 打 observe hook；`--undo` 卸载 | `EAGLE3_STEP_LOG`（运行时） | 新机器只需打一次 |
-| `observe_to_steps.py` | `observe.jsonl` → `steps.jsonl`，可按 `output_lens` 打包回请求 | — | C>1 时 batch 行会被跳过 |
-| `replay.py` | 回放策略，输出 `replay_summary.csv/json` + 每策略请求明细 | — | 用 `--rules` 选择策略 |
+| `observe_to_steps.py` | `observe.jsonl` → `steps.jsonl`，可按 `output_lens` 打包回请求 | — | C>1 时 batch 行会被跳过；长度不匹配默认报错 |
+| `replay.py` | 固定轨迹离线估算，输出 `replay_summary.csv/json` + 每策略请求明细 | — | 用 `--rules` 选择策略；结果不是在线吞吐 |
 | `convert_datasets.py` | 数据集转 vLLM 所需 jsonl | — | 支持 `alpaca`/`gsm8k`/`humaneval`/`mtbench_chat`/`all` |
 
 ## k 控制策略
@@ -166,6 +169,12 @@ python3 replay.py \
 | **U** | 理想上界（oracle） | `k_try = accept_len`（实际接受数） |
 
 > 其中 `accept_len` = 该 step 被接受的 draft token 数（范围 `0..k_used`）。
+
+> **解释边界：** 自适应策略改变 k 后，真实系统未来的接受长度和请求步数也可能变化。
+> 回放器仍复用采集策略（通常 k=3）的后续 `accept_len`，因此输出是固定轨迹近似。
+> `replay_summary.json` 会写入 `estimate_type`、时间参数及警告；不要把估算
+> `est_tok_s` 与 vLLM benchmark 实测吞吐混画或混报。Oracle `U` 使用事后接受长度，
+> 仅为不可部署的上界。
 
 ## 每步产出与时间模型
 

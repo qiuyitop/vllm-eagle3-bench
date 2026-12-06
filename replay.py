@@ -1,8 +1,12 @@
 #!/usr/bin/env python3
-"""Replay week-1 k rules on a k=3 step log.
+"""Counterfactual replay of k rules on a fixed-trajectory step log.
 
 accept_len is the number of accepted *draft* tokens in that step, so 0..k_used.
 Generated tokens in a step are 1 (bonus / target token) + accepted drafts.
+
+Important: later accept_len values come from the recorded behavior under the
+collection policy (usually fixed k=3). Reusing them after changing k is an
+offline approximation, not a causal prediction of online policy performance.
 """
 
 from __future__ import annotations
@@ -179,6 +183,7 @@ def summarize(rows: list[dict[str, Any]], rule: str) -> dict[str, Any]:
     tok_s = tokens / (time_ms / 1000.0) if time_ms else 0.0
     return {
         "rule": rule,
+        "estimate_type": "offline_fixed_trajectory_model",
         "requests": len(rows),
         "steps": sum(r["steps"] for r in rows),
         "tokens": tokens,
@@ -244,7 +249,25 @@ def main() -> None:
         writer.writeheader()
         writer.writerows(summary_rows)
     (args.out_dir / "replay_summary.json").write_text(
-        json.dumps(summary_rows, ensure_ascii=False, indent=2),
+        json.dumps(
+            {
+                "estimate_type": "offline_fixed_trajectory_model",
+                "warning": (
+                    "Counterfactual replay reuses accept_len from the recorded "
+                    "collection policy. Changing k can change future acceptance, "
+                    "request length, batching, and runtime; est_tok_s is not an "
+                    "online benchmark result."
+                ),
+                "timing_model_ms": {
+                    "autoregressive_step": args.t_ar_ms,
+                    "draft_token": args.t_draft_ms,
+                    "verification_step": args.t_verify_ms,
+                },
+                "results": summary_rows,
+            },
+            ensure_ascii=False,
+            indent=2,
+        ),
         encoding="utf-8",
     )
     print(f"wrote {csv_path}")
