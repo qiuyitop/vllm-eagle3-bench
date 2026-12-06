@@ -1,97 +1,97 @@
-# EAGLE-3 投机解码实验：项目报告
+# EAGLE-3 Speculative Decoding: Project Report
 
-**版本：** 基于现有实验记录整理  
-**实验环境记录：** Llama-3.1-8B-Instruct + EAGLE-3，vLLM 0.27.1  
-**主要服务对照：** 最大并发 C=16；温度 T=0；固定投机深度 k=3，除非另有说明
+**Version:** Compiled from the available experiment records  
+**Recorded environment:** Llama-3.1-8B-Instruct + EAGLE-3, vLLM 0.27.1  
+**Main service comparison:** maximum concurrency C=16, temperature T=0, fixed speculative length k=3 unless stated otherwise
 
-## 摘要
+## Abstract
 
-本项目考察 EAGLE-3 投机解码在不同任务和服务条件下的吞吐、延迟与接受情况，并探索基于接受记录调整投机深度的可能性。现有 C=16 服务压测记录显示，k=3 相较无投机基线，在 mtbench_chat、HumanEval、GSM8K 和 Alpaca 上的输出吞吐分别提高约 80%、89%、67% 和 36%。不同任务的接受率及位置接受率存在明显差异。
+This project studies throughput, latency, and acceptance behavior of EAGLE-3 speculative decoding across tasks and service conditions, and explores adaptive speculative length policies. In the available C=16 service benchmarks, k=3 increased output throughput over the no-speculation baseline by approximately 80%, 89%, 67%, and 36% on mtbench_chat, HumanEval, GSM8K, and Alpaca, respectively. Acceptance rates and per-position acceptance also varied across tasks.
 
-项目还包含 C=1 的逐步日志回放。回放结果显示，R1 控制规则相较固定 k=3 可减少草稿浪费，但基于简化时间模型的估算吞吐基本持平或略低。此结果是离线估算，不能视为在线自适应策略的实测效果。
+The project also replays step traces collected at C=1. Under a simplified timing model, R1 reduces wasted draft tokens relative to fixed k=3, while estimated throughput is roughly unchanged or slightly lower. This is an offline estimate, not a measurement of an online adaptive policy.
 
-一组 mtbench 高温记录中，k=2 与 k=3 的 P99 TTFT 均约为 5.6–5.8 秒，k=0 约为 220 毫秒；该现象提示尾延迟可能与服务排队或调度有关。但由于当前记录不是同一轮随机化、重复的受控实验，不能据此确定因果机制或推广为通用部署结论。
+In one set of high-temperature mtbench records, P99 TTFT was about 5.6–5.8 seconds for k=2 and k=3, versus about 220 ms for k=0. This suggests that queueing or scheduling may be relevant to the tail-latency behavior. The records were not collected as randomized, repeated, controlled trials, so they do not establish a causal mechanism or a general deployment rule.
 
-## 1. 研究问题
+## 1. Research questions
 
-1. EAGLE-3 的服务收益是否随任务类型变化？
-2. 固定投机深度 k=2 与 k=3 在已测任务上表现如何？
-3. 逐步根据接受情况调整 k，是否能在减少无效草稿的同时改善吞吐？
-4. 高温配置下观察到的 TTFT 尾部变化，是否能由接受率或投机深度解释？
+1. Do EAGLE-3 service gains vary by task type?
+2. How do fixed k=2 and k=3 compare on the measured tasks?
+3. Can step-level adaptation reduce wasted drafts while improving throughput?
+4. Can the high-temperature TTFT tail behavior be explained by acceptance rate or speculative length?
 
-本报告区分三类证据：C=16 的 vLLM benchmark 指标为**服务实测**；C=1 回放的 tok/s 为**模型估算**；关于任务可预测性、排队原因和部署策略的说明为**解释或假设**。
+This report distinguishes three evidence types: C=16 vLLM benchmark metrics are **measured service results**; C=1 replay tok/s values are **model estimates**; explanations about task predictability, queueing, and deployment are **interpretations or hypotheses**.
 
-## 2. 实验设置与数据来源
+## 2. Experimental setup and data sources
 
-- **模型与引擎：** Llama-3.1-8B-Instruct、EAGLE-3、vLLM 0.27.1（版本由项目记录标注；安装笔记本中的 `pip install vllm transformers --upgrade` 本身没有锁定版本）。
-- **主对照：** C=16、T=0、k=0（无投机）与 k=3；记录每项 160 个成功请求。
-- **任务：** mtbench_chat（对话）、HumanEval（代码）、GSM8K（数学）、Alpaca（指令）。
-- **深度对照：** mtbench_chat 和 Alpaca 的 k=2/k=3 记录；Alpaca 另有 k=0 基线。
-- **并发扫描：** mtbench 基础模型记录 C=1、2、4、8、12、16、20、24、28、32。
-- **逐步回放：** 固定 k=3、C=1 的接受日志转换为 steps，再离线模拟 B3、R1、R2 等策略。默认时间参数为 t_ar=t_verify=17.5 ms、t_draft=2.1 ms。
-- **复现代码：** 项目仓库包含 `serve_k.sh`、`run_bench.sh`、`install_observe_hook.py`、`observe_to_steps.py`、`replay.py` 等脚本。仓库 README 记录了模型路径和环境变量覆盖方式。
+- **Model and engine:** Llama-3.1-8B-Instruct, EAGLE-3, vLLM 0.27.1. The version is stated in the project records; the notebook's `pip install vllm transformers --upgrade` command does not pin it.
+- **Main comparison:** C=16, T=0, k=0 (no speculation) versus k=3; 160 successful requests per recorded run.
+- **Tasks:** mtbench_chat (conversation), HumanEval (code), GSM8K (math), and Alpaca (instruction following).
+- **Depth comparisons:** k=2 and k=3 records for mtbench_chat and Alpaca; Alpaca also has a k=0 baseline.
+- **Concurrency sweep:** no-speculation mtbench at C=1, 2, 4, 8, 12, 16, 20, 24, 28, and 32.
+- **Step replay:** fixed-k=3, C=1 acceptance traces converted to steps and replayed with B3, R1, R2, and other rules. Default timing parameters are `t_ar=t_verify=17.5 ms` and `t_draft=2.1 ms`.
+- **Reproduction code:** the repository includes `serve_k.sh`, `run_bench.sh`, `install_observe_hook.py`, `observe_to_steps.py`, and `replay.py`. The README documents model paths and environment overrides.
 
-现有材料未在本项目目录中包含所有原始 benchmark JSON、逐请求 TTFT 文件和 C=1 steps 日志。因此报告中的数值来自随项目提供的文字记录；在这些原始文件归档前，尚不能从干净环境逐项重新计算全部表格。
+The project folder did not include all raw benchmark JSON files, per-request TTFT logs, or C=1 step logs referenced by the notes. Values below are transcribed from the supplied text records and have not all been independently recomputed from raw files.
 
-## 3. 服务实测：T=0、C=16、k=3
+## 3. Measured service results: T=0, C=16, k=3
 
-| 数据集 | 无投机输出 tok/s | EAGLE-3 输出 tok/s | 吞吐变化 | EAGLE-3 接受率 | 平均接受长度 | EAGLE-3 平均 TPOT (ms) |
+| Dataset | No-spec output tok/s | EAGLE-3 output tok/s | Throughput change | EAGLE-3 acceptance rate | Mean accepted length | EAGLE-3 mean TPOT (ms) |
 |---|---:|---:|---:|---:|---:|---:|
 | mtbench_chat | 849.99 | 1532.87 | +80% | 51.75% | 2.55 | 9.34 |
 | HumanEval | 809.23 | 1528.49 | +89% | 50.79% | 2.52 | 9.51 |
 | GSM8K | 859.60 | 1436.57 | +67% | 40.83% | 2.22 | 10.39 |
 | Alpaca | 902.68 | 1228.19 | +36% | 29.13% | 1.87 | 12.08 |
 
-吞吐变化按 EAGLE-3 输出 tok/s 除以对应基线 tok/s 计算。各任务记录的请求数均为 160，平均输出长度约为 187–255 tokens。以上是单次记录汇总，不含跨重复运行的置信区间。
+Throughput change is calculated as EAGLE-3 output tok/s divided by the corresponding baseline. Each recorded task run contains 160 requests; mean output length is approximately 187–255 tokens. These are single-run summaries without confidence intervals across repeated runs.
 
-### 接受位置
+### Per-position acceptance
 
-| 数据集 | Position 0 | Position 1 | Position 2 |
+| Dataset | Position 0 | Position 1 | Position 2 |
 |---|---:|---:|---:|
 | mtbench_chat | 71.04% | 50.19% | 34.04% |
 | HumanEval | 68.59% | 49.86% | 33.92% |
 | GSM8K | 59.82% | 39.14% | 23.52% |
 | Alpaca | 48.28% | 25.40% | 13.72% |
 
-**观察：** 在这组测量中，接受率较高的任务也呈现较高吞吐增益。该关联与“任务可预测性影响投机收益”的解释一致，但任务间还存在输入输出长度、调度和运行波动等混杂因素，不能单凭这四组数据断言因果关系。
+**Observation:** In these measurements, tasks with higher acceptance also show larger throughput gains. This is consistent with the hypothesis that task predictability affects speculative decoding gains. However, input/output lengths, scheduling, and run-to-run variation are potential confounders; four task-level measurements do not establish causality.
 
-### 吞吐对比图
+### Throughput comparison
 
-下图展示 T=0、C=16 下四个任务的服务实测输出吞吐。该图仅含 benchmark 实测值；离线回放估算不混入其中。
+The chart shows measured service output throughput at T=0 and C=16. It contains benchmark measurements only; offline replay estimates are excluded.
 
 ```mermaid
 xychart-beta
-    title "T=0, C=16：输出吞吐（tok/s）"
+    title "T=0, C=16: Output throughput (tok/s)"
     x-axis [mtbench, HumanEval, GSM8K, Alpaca]
     y-axis "tok/s" 0 --> 1700
-    bar "无投机" [850, 809, 860, 903]
+    bar "No speculation" [850, 809, 860, 903]
     bar "EAGLE-3 k=3" [1533, 1528, 1437, 1228]
 ```
 
-## 4. 固定投机深度对照
+## 4. Fixed speculative-length comparisons
 
-### mtbench_chat，T=0、C=16
+### mtbench_chat, T=0, C=16
 
-| k | 输出 tok/s | 平均 TTFT (ms) | P99 TTFT (ms) | 平均 TPOT (ms) | 接受率 | 平均接受长度 |
+| k | Output tok/s | Mean TTFT (ms) | P99 TTFT (ms) | Mean TPOT (ms) | Acceptance rate | Mean accepted length |
 |---:|---:|---:|---:|---:|---:|---:|
 | 2 | 1407.56 | 166.80 | 1060.83 | 10.11 | 61.21% | 2.22 |
 | 3 | 1532.87 | 163.21 | 988.30 | 9.34 | 51.75% | 2.55 |
 
-在已记录的 mtbench_chat 配置下，k=3 输出吞吐比 k=2 高约 9%。k=3 的接受率百分比低于 k=2，但每次投机轮次平均接受 token 更多；因此只看接受率不足以判断端到端效率。
+For the recorded mtbench_chat configuration, k=3 produced about 9% higher output throughput than k=2. Although k=3 has a lower acceptance-rate percentage, it accepts more tokens per speculation step on average. Acceptance rate alone is therefore insufficient to determine end-to-end efficiency.
 
-### Alpaca，T=0、C=16
+### Alpaca, T=0, C=16
 
-| k | 输出 tok/s | 平均 TTFT (ms) | P99 TTFT (ms) | 平均 TPOT (ms) | 接受率 | 平均接受长度 |
+| k | Output tok/s | Mean TTFT (ms) | P99 TTFT (ms) | Mean TPOT (ms) | Acceptance rate | Mean accepted length |
 |---:|---:|---:|---:|---:|---:|---:|
 | 0 | 902.68 | 68.09 | 100.48 | 17.43 | — | — |
 | 2 | 1211.01 | 67.80 | 106.18 | 12.28 | 37.27% | 1.75 |
 | 3 | 1228.19 | 72.58 | 121.60 | 12.08 | 29.13% | 1.87 |
 
-k=2 与 k=3 的输出吞吐相差约 1.4%。在本次记录中，降低深度没有带来明显吞吐优势；它减少投机深度，但不能据此宣称更适合所有开放式指令负载。
+Output throughput differs by about 1.4% between k=2 and k=3. In this run, reducing depth did not provide a substantial throughput advantage. This does not establish that k=2 is preferable for all open-ended instruction workloads.
 
-## 5. 并发扫描：无投机 mtbench
+## 5. Concurrency sweep: no-speculation mtbench
 
-| 最大并发 C | 输出 tok/s | 平均 TTFT (ms) | P99 TTFT (ms) |
+| Maximum concurrency C | Output tok/s | Mean TTFT (ms) | P99 TTFT (ms) |
 |---:|---:|---:|---:|
 | 1 | 59.60 | 35.20 | 56.81 |
 | 2 | 116.87 | 51.43 | 70.04 |
@@ -104,93 +104,93 @@ k=2 与 k=3 的输出吞吐相差约 1.4%。在本次记录中，降低深度没
 | 28 | 851.19 | 2301.52 | 4754.66 |
 | 32 | 844.46 | 3060.99 | 4800.13 |
 
-**观察：** 这次 C=16 以上扫描中，输出吞吐基本进入平台区，而平均与 P99 TTFT 上升明显。该结果表明这组压测负载下并发增加的边际吞吐收益有限，并伴随排队延迟增长。它是特定硬件和调度配置的一次观测，不能直接作为其他机器的并发阈值。
+**Observation:** In this run, output throughput largely plateaued above C=16 while mean and P99 TTFT rose substantially. This indicates limited marginal throughput from additional concurrency under this particular workload, alongside increased queueing delay. It is a single observation for a specific hardware and scheduler configuration, not a universal concurrency threshold.
 
-### 并发与 TTFT 尾延迟
+### Concurrency and TTFT tail latency
 
-下图为无投机 mtbench 的单次并发扫描，纵轴使用 P99 TTFT。它展示本次测量的延迟变化；不应解释为所有硬件上的固定并发阈值。
+This chart shows the single-run no-speculation mtbench sweep, using P99 TTFT. It should not be interpreted as a fixed concurrency limit for other hardware.
 
 ```mermaid
 xychart-beta
-    title "无投机 mtbench：并发与 P99 TTFT"
-    x-axis "最大并发 C" [1, 2, 4, 8, 12, 16, 20, 24, 28, 32]
+    title "No-speculation mtbench: concurrency vs. P99 TTFT"
+    x-axis "Maximum concurrency C" [1, 2, 4, 8, 12, 16, 20, 24, 28, 32]
     y-axis "P99 TTFT (ms)" 0 --> 5000
     line [57, 70, 69, 113, 180, 206, 2286, 3817, 4755, 4800]
 ```
 
-## 6. 高温 mtbench 记录
+## 6. High-temperature mtbench records
 
-| k | 温度 | 输出 tok/s | 中位 TTFT (ms) | 平均 TTFT (ms) | P99 TTFT (ms) | 平均 TPOT (ms) |
+| k | Temperature | Output tok/s | Median TTFT (ms) | Mean TTFT (ms) | P99 TTFT (ms) | Mean TPOT (ms) |
 |---:|---:|---:|---:|---:|---:|---:|
 | 0 | 0.7 | 840.57 | 54.82 | 72.68 | 220.50 | 17.77 |
 | 2 | 0.7 | 1136.56 | 68.03 | 602.86 | 5576.98 | 10.53 |
 | 3 | 0.7 | 1189.65 | 70.69 | 624.69 | 5768.55 | 9.80 |
 
-主记录为 2026-08-24 的 k=3、T=0.7、C=16 运行；k=0/k=2 对照来自 2026-09-08 的重跑。另一份 2026-09-07 的 k=3、T=0.7 文件虽然接受率可参考，但记录说明其 TTFT 分布疑似沿用了此前 T=0 的排队形状，因此本报告不把它用于高温 P99 或吞吐结论。
+The primary k=3 record is from 2026-08-24 at T=0.7 and C=16; the k=0 and k=2 comparisons were rerun on 2026-09-08. A separate 2026-09-07 k=3, T=0.7 file may be useful for acceptance-rate analysis, but the notes flag its TTFT distribution as suspiciously similar to an earlier T=0 run. It is excluded from high-temperature P99 and throughput conclusions.
 
-**谨慎解释：** k=2 与 k=3 的 P99 均处于秒级，而 k=0 的 P99 明显较低；这提示在该高温测试中，减少深度到 k=2 没有消除尾部问题，且服务排队/调度值得进一步检查。由于关键记录日期不同、缺少重复和随机化对照，不能把它写成“高温导致排队”或“关闭投机必然修复尾延迟”的因果证明。应作为待验证现象。
+**Cautious interpretation:** P99 TTFT is in the multi-second range for k=2 and k=3, while k=0 is much lower. This suggests that reducing depth to k=2 did not eliminate the tail in this test and that service queueing/scheduling deserves investigation. Because the key runs were collected on different dates without repeated randomized controls, they do not prove that high temperature causes queueing or that disabling speculation will always fix tail latency. Treat this as an observation to validate.
 
-## 7. C=1 离线回放：自适应 k
+## 7. C=1 offline replay: adaptive k
 
-回放采用固定 k=3 记录的接受长度，模拟控制规则对后续投机深度的影响。R1 为接受全部时增加 k、否则降低 k（范围 1–3）。时间估算采用固定的自回归、draft 和 verify 时间参数，不包含动态 batching、并发交互、调度开销、控制器切换开销或策略改变后接受分布的变化。
+Replay uses acceptance lengths from fixed-k=3 traces to simulate how policies change the attempted speculative length. R1 increases k after full acceptance and decreases it otherwise, bounded to 1–3. The timing model uses fixed autoregressive, draft, and verification times. It excludes dynamic batching, concurrency interactions, scheduling overhead, controller-switching costs, and changes to the acceptance distribution caused by a different policy.
 
-### T=0 汇总
+### T=0 summary
 
-| 数据集 | 固定 k=3 浪费草稿/步 | R1 浪费草稿/步 | 固定 k=3 估算 tok/s | R1 估算 tok/s | Oracle U 估算 tok/s |
+| Dataset | Fixed k=3 wasted drafts/step | R1 wasted drafts/step | Fixed k=3 estimated tok/s | R1 estimated tok/s | Oracle U estimated tok/s |
 |---|---:|---:|---:|---:|---:|
 | Alpaca | 2.14 | 1.18 | 78.0 | 79.8 | 96.2 |
 | GSM8K | 1.77 | 1.04 | 93.8 | 92.7 | 111.1 |
 | HumanEval | 1.49 | 0.93 | 105.5 | 103.3 | 121.5 |
 | mtbench | 1.46 | 0.96 | 107.0 | 103.1 | 122.7 |
 
-**结论范围：** 在这套回放和时间假设下，R1 减少约 34%–45% 的每步草稿浪费，估算吞吐变化约为 -4% 到 +2%。这支持“少浪费不等于更快”的分析；它不证明在线执行 R1 会有相同的成本或吞吐。
+**Scope of conclusion:** Under this replay and timing model, R1 reduces wasted drafts per step by about 34%–45%, while estimated throughput changes by roughly -4% to +2%. This supports the observation that less draft waste does not necessarily mean higher speed. It does not establish the cost or throughput of online R1.
 
-温度 0.7 下的旧 R2 规则会在弱窗口后关闭投机并可能锁死；后续探测版本虽可重新开启，但仍是同一类日志上的离线模拟。此结果适合作为策略失败案例，不作为上线控制器性能结果。
+At T=0.7, the old R2 rule can turn speculation off after a weak window and remain off; a later probing variant can re-enable it, but both are offline simulations on the same class of logs. These results are useful as policy failure cases, not as online controller performance.
 
-Oracle U 使用每一步实际接受长度设定尝试深度，依赖事后信息，只是理想上界，不是可部署策略。
+Oracle U sets each attempted depth from the acceptance length observed afterward. It uses future information and is an idealized upper bound, not a deployable policy.
 
-## 8. 可复现流程
+## 8. Reproduction status
 
-### 8.1 环境与服务
+### 8.1 Environment and service
 
-项目 README 指定 Python 3.10+、vLLM 0.27.1，并提供通过 `MODEL`、`DRAFT`、`TOKENIZER`、`RESULT_DIR` 等环境变量配置路径的脚本。实际复现时应归档：GPU 型号和数量、驱动/CUDA、Python 与 PyTorch 版本、vLLM 精确提交或 wheel、模型权重标识、完整启动命令、GPU 利用率/显存、采样参数和完整 benchmark 命令。
+The README specifies Python 3.10+ and vLLM 0.27.1, with paths configurable through variables such as `MODEL`, `DRAFT`, `TOKENIZER`, and `RESULT_DIR`. A reproducible run should record GPU model/count, driver and CUDA, Python and PyTorch versions, exact vLLM commit or wheel, model revision, full launch command, GPU utilization/memory, sampling settings, and benchmark command.
 
-`install_observe_hook.py` 会修改 vLLM 安装目录内的源码。复现逐步回放前，需记录补丁内容、安装前文件哈希及卸载/恢复步骤；切换 vLLM 版本时应重新核对 hook 是否适用。
+`install_observe_hook.py` modifies source code inside the vLLM installation. Before replay collection, preserve the patch, original-file hash, and undo/restore procedure; recheck compatibility when changing vLLM versions.
 
-### 8.2 数据转换与回放
+### 8.2 Data conversion and replay
 
-README 给出的主要流程为：先通过 `convert_datasets.py` 准备数据集；启动指定 k 的 vLLM 服务；运行 `run_bench.sh` 或 `run_c1_replay.sh`；C=1 记录经 `observe_to_steps.py` 转为逐步日志；再运行 `replay.py` 输出策略汇总。
+The main flow is: prepare datasets with `convert_datasets.py`; start vLLM at a selected k; run `run_bench.sh` or `run_c1_replay.sh`; convert C=1 observations to step logs with `observe_to_steps.py`; and summarize policies with `replay.py`.
 
-并发大于 1 时，现有转换脚本可能跳过 batch 级 observe 行，因此当前逐步回放仅应使用 C=1 数据。`output_lens` 用于将步记录重新打包到请求；没有它时，请求级曲线不可靠。复现者应保存输入的 benchmark JSON、observe JSONL、转换后的 steps JSONL、回放参数及输出文件。
+At concurrency greater than 1, the converter may skip batch-level observe rows, so step replay should currently use C=1 data only. `output_lens` is used to reconstruct request boundaries; without it, request-level curves are unreliable. Archive the benchmark JSON, observe JSONL, converted steps JSONL, replay parameters, and outputs.
 
-### 8.3 本报告数字的再现状态
+### 8.3 Availability of raw data
 
-本报告依据两份文字材料和仓库说明整理。当前收到的项目目录没有包含文字记录引用的全部原始结果文件（例如 `week1_results` 下的逐步日志和若干 bench JSON）。因此，表格可追溯到现有记录，但尚未完成从原始数据重新运行脚本的独立校验。发表或公开项目前，应把每个表格单元映射到原始文件和字段，并附上运行清单。
+This report was compiled from two text notes and the repository documentation. The project directory did not include every referenced result file (for example, step logs and some benchmark JSON files under `week1_results`). The tables are traceable to the supplied notes, but have not all been independently recomputed from raw files. Before publication or public release, map each table value to its source file and field and include a run manifest.
 
-## 9. 限制与有效性威胁
+## 9. Limitations and threats to validity
 
-1. **单次运行与统计不确定性：** 主表是单次 benchmark 汇总，缺少重复实验、置信区间和显著性评估。
-2. **硬件与版本信息不全：** 模型和 vLLM 版本明确，但报告材料未完整提供 GPU、驱动、CUDA、功耗状态和所有启动参数。
-3. **工作负载可比性：** 不同数据集的输入/输出长度和内容不同；“任务类型”与长度等因素可能混杂。
-4. **时间序列与运行顺序：** 高温 k=0/2/3 记录来自不同日期，机器状态和服务状态可能变化。
-5. **尾延迟因果归因：** 缺少每请求排队、调度、prefill/decode 分段时间及同步重复对照，无法确认高 P99 的根因。
-6. **离线回放外推：** 改变 k 会改变未来接受情况与请求完成步数；固定 k=3 日志不能完全代表另一策略的反事实轨迹。固定时间模型也未体现连续 batching 下的系统交互。
-7. **并发日志限制：** C>1 时 observe 不是干净的逐请求逐步记录，现有转换方式不能支撑并发自适应策略回放。
-8. **异常文件取舍：** 高温记录中有一份已标为不适合用于 P99/吞吐的文件；该排除决定应与原始文件一并公开，便于复核。
+1. **Single runs and statistical uncertainty:** Main tables lack repeated trials, confidence intervals, and significance analysis.
+2. **Incomplete hardware/version details:** Model and vLLM version are recorded, but GPU, driver, CUDA, power state, and all launch settings are not fully documented.
+3. **Workload comparability:** Dataset content and input/output lengths differ, potentially confounding task-type comparisons.
+4. **Run order and time:** High-temperature k=0/2/3 records come from different dates; machine and service state may have changed.
+5. **Tail-latency causality:** Per-request queueing, scheduling, prefill/decode breakdowns, and synchronized repeated controls are unavailable, so the cause of high P99 is unknown.
+6. **Offline replay extrapolation:** Changing k can alter future acceptance and request step counts. A fixed-k=3 trace is not the true counterfactual trajectory of another policy; the timing model also omits continuous-batching interactions.
+7. **Concurrency trace limitations:** At C>1, observe does not provide clean per-request step traces, limiting concurrent policy replay.
+8. **Excluded anomalous file:** One high-temperature record is marked unsuitable for P99/throughput conclusions. Preserve and disclose the exclusion decision alongside the raw file.
 
-## 10. 结论
+## 10. Conclusion
 
-在当前机器、模型、vLLM 版本和测试负载下，EAGLE-3 k=3 在四个数据集的单次 C=16、T=0 服务记录中均提高了输出吞吐，提升幅度为约 36%–89%；任务间接受情况和收益不同。已测的 mtbench_chat 上 k=3 优于 k=2，Alpaca 上二者吞吐接近。
+On the recorded machine, model, vLLM version, and workloads, EAGLE-3 k=3 increased output throughput in single C=16, T=0 runs across all four datasets, by approximately 36%–89%. Acceptance behavior and measured gains differed across tasks. On the measured mtbench_chat setup, k=3 outperformed k=2; on Alpaca, their throughput was similar.
 
-C=1 的离线回放显示，R1 可减少草稿浪费，但估算吞吐没有稳定提高。该结果说明当前规则更像浪费控制器，而不是已经验证的吞吐优化器。高温 mtbench 数据呈现 k=2/k=3 尾延迟很高、k=0 较低的对照现象，但证据不足以确认机制或推出普遍部署建议。
+C=1 offline replay shows that R1 can reduce wasted drafts without a stable estimated throughput gain. The current rule is therefore better characterized as a waste-control policy than as a demonstrated throughput optimizer. High-temperature mtbench records show high P99 for k=2/k=3 and lower P99 for k=0, but the evidence is insufficient to identify the mechanism or recommend a universal deployment policy.
 
-因此，现阶段最稳妥的研究结论是：**EAGLE-3 的测得收益随工作负载而异；固定深度的选择存在任务差异；仅凭固定 k 日志的离线回放不足以证明自适应策略能提升真实服务吞吐；高温尾延迟现象需要受控重复实验验证。**
+The most defensible current conclusion is: **Measured EAGLE-3 gains vary by workload; the best fixed depth can be task-dependent; replaying fixed-k traces does not prove that adaptive policies improve real service throughput; and the high-temperature tail-latency observation requires controlled repeated experiments.**
 
-## 附录：关键文件
+## Appendix: Key files
 
-- 实验流程与脚本说明：项目 `README.md`
-- observe 转逐步日志：`observe_to_steps.py`
-- 离线策略回放：`replay.py`
-- hook 安装与卸载：`install_observe_hook.py`
-- 数据集转换：`convert_datasets.py`
-
+- Experiment workflow and scripts: `README.md`
+- EAGLE-3 configuration: `docs/eagle3_setup.md`
+- Observe-to-step conversion: `observe_to_steps.py`
+- Offline replay: `replay.py`
+- Hook installation/removal: `install_observe_hook.py`
+- Dataset conversion: `convert_datasets.py`
